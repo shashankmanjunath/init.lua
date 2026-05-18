@@ -1,9 +1,18 @@
 local M = {}
 
-local function get_yesterday_date()
-	local today = os.date("*t")
-	local yesterday = os.time({ year = today.year, month = today.month, day = today.day - 1 })
-	return os.date("%Y-%m-%d", yesterday)
+local function get_most_recent_note_date(home)
+	local today = os.date("%Y-%m-%d")
+	local files = vim.fn.glob(home .. "/*.md", false, true)
+	local most_recent = nil
+	for _, file in ipairs(files) do
+		local basename = vim.fn.fnamemodify(file, ":t:r")
+		if basename:match("^%d%d%d%d%-%d%d%-%d%d$") and basename < today then
+			if most_recent == nil or basename > most_recent then
+				most_recent = basename
+			end
+		end
+	end
+	return most_recent
 end
 
 local function format_date_for_header(date_str)
@@ -12,8 +21,11 @@ local function format_date_for_header(date_str)
 end
 
 local function read_previous_day_todos(home)
-	local yesterday = get_yesterday_date()
-	local prev_note_path = home .. "/" .. yesterday .. ".md"
+	local prev_date = get_most_recent_note_date(home)
+	if not prev_date then
+		return {}
+	end
+	local prev_note_path = home .. "/" .. prev_date .. ".md"
 
 	local file = io.open(prev_note_path, "r")
 	if not file then
