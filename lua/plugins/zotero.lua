@@ -10,11 +10,9 @@ return {
 	config = function()
 		require("zotcite").setup({
 			filetypes = {
-				"markdown",
 				"pandoc",
 				"rmd",
 				"vimwiki",
-				"telekasten",
 				"latex",
 			},
 		})
