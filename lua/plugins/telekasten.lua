@@ -6,7 +6,7 @@ return {
 	},
 	lazy = false,
 	config = function()
-		local home = vim.fn.expand("~/Documents/notes/content")
+		local home = vim.fn.expand("~/Documents/notes")
 		require("telekasten").setup({
 			home = home,
 			auto_set_filetype = false,
