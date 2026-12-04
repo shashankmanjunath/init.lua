@@ -46,7 +46,7 @@ return {
 			vim.keymap.set("n", "]d", vim.diagnostic.goto_next, diag_opts)
 			vim.keymap.set("n", "<space>q", vim.diagnostic.setloclist, diag_opts)
 
-			vim.diagnostic.config({ virtual_text = false })
+			vim.diagnostic.config({ virtual_text = false, update_in_insert = true })
 		end,
 		dependencies = {
 			{ "mason-org/mason.nvim", opts = {} },

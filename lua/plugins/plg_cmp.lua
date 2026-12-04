@@ -99,7 +99,9 @@ return {
 			local bufopts = { noremap = true, silent = true, buffer = bufnr }
 			vim.keymap.set("n", "gD", vim.lsp.buf.declaration, bufopts)
 			vim.keymap.set("n", "gd", vim.lsp.buf.definition, bufopts)
-			vim.keymap.set("n", "K", vim.lsp.buf.hover, bufopts)
+			if vim.bo[bufnr].filetype ~= "lean" then
+				vim.keymap.set("n", "K", vim.lsp.buf.hover, bufopts)
+			end
 			vim.keymap.set("n", "gi", vim.lsp.buf.implementation, bufopts)
 			vim.keymap.set("n", "<C-k>", vim.lsp.buf.signature_help, bufopts)
 			vim.keymap.set("n", "<space>wa", vim.lsp.buf.add_workspace_folder, bufopts)
@@ -138,6 +140,23 @@ return {
 			callback = function(args)
 				local client = vim.lsp.get_client_by_id(args.data.client_id)
 				on_attach(client, args.buf)
+
+				if client and client:supports_method("textDocument/documentHighlight") then
+					local group = vim.api.nvim_create_augroup("lsp_document_highlight", { clear = false })
+					vim.api.nvim_clear_autocmds({ group = group, buffer = args.buf })
+					vim.api.nvim_create_autocmd("CursorHold", {
+						group = group,
+						buffer = args.buf,
+						callback = vim.lsp.buf.document_highlight,
+						desc = "Show document highlight on cursor hold.",
+					})
+					vim.api.nvim_create_autocmd("CursorMoved", {
+						group = group,
+						buffer = args.buf,
+						callback = vim.lsp.buf.clear_references,
+						desc = "Clear highlights when the cursor moves.",
+					})
+				end
 			end,
 		})
 
