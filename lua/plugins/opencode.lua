@@ -14,7 +14,189 @@ local state = {
   wait_job = nil,
   stopping = false,
   cwd = nil,
+  files_cache = {},
+  cmp_registered = false,
 }
+
+function M._parse_at_mention(line_to_cursor)
+  if type(line_to_cursor) ~= "string" then
+    return nil
+  end
+  local at_idx, raw_query
+  if line_to_cursor:sub(1, 1) == "@" and not line_to_cursor:find("%s") then
+    at_idx = 1
+    raw_query = line_to_cursor:sub(2)
+  else
+    local ws_idx, q = line_to_cursor:match("^.*()%s@(%S*)$")
+    if ws_idx then
+      at_idx = ws_idx + 1
+      raw_query = q
+    end
+  end
+  if not at_idx then
+    return nil
+  end
+  local hash_pos = raw_query:match("^.*()#")
+  local base_query = raw_query
+  local range_suffix = ""
+  if hash_pos and hash_pos > 1 then
+    base_query = raw_query:sub(1, hash_pos - 1)
+    range_suffix = raw_query:sub(hash_pos)
+  end
+  return {
+    start_col = at_idx - 1,
+    raw_query = raw_query,
+    base_query = base_query,
+    range_suffix = range_suffix,
+  }
+end
+
+local function matches_query(path_str, query_str)
+  if query_str == "" then
+    return true
+  end
+  local p = path_str:lower()
+  local q = query_str:lower()
+  if p:find(q, 1, true) ~= nil then
+    return true
+  end
+  local p_idx = 1
+  for i = 1, #q do
+    local ch = q:sub(i, i)
+    local found = p:find(ch, p_idx, true)
+    if not found then
+      return false
+    end
+    p_idx = found + 1
+  end
+  return true
+end
+
+function M._build_completion_items(line_to_cursor, row0, files)
+  local parsed = M._parse_at_mention(line_to_cursor)
+  if not parsed then
+    return {}
+  end
+  local items = {}
+  for _, rel_path in ipairs(files or {}) do
+    if matches_query(rel_path, parsed.base_query) then
+      local full_mention = "@" .. rel_path .. parsed.range_suffix
+      table.insert(items, {
+        label = full_mention,
+        filterText = full_mention,
+        textEdit = {
+          newText = full_mention .. " ",
+          range = {
+            start = { line = row0, character = parsed.start_col },
+            ["end"] = { line = row0, character = #line_to_cursor },
+          },
+        },
+      })
+    end
+  end
+  return items
+end
+
+function M.refresh_files_cache(on_done)
+  local cwd = state.cwd or vim.fn.getcwd()
+  local argv = vim.fn.executable("rg") == 1 and { "rg", "--files" }
+    or { "git", "ls-files", "--cached", "--others", "--exclude-standard" }
+  return vim.system(
+    argv,
+    { text = true, cwd = cwd },
+    vim.schedule_wrap(function(res)
+      if res.code ~= 0 or not res.stdout then
+        if on_done then
+          on_done(state.files_cache)
+        end
+        return
+      end
+      local files = {}
+      for line in res.stdout:gmatch("[^\r\n]+") do
+        local normalized = line:gsub("^%./", "")
+        if normalized ~= "" then
+          table.insert(files, normalized)
+        end
+      end
+      table.sort(files)
+      state.files_cache = files
+      if on_done then
+        on_done(files)
+      end
+    end)
+  )
+end
+
+function M._create_cmp_source()
+  local source = {}
+
+  function source:is_available()
+    return state.prompt_buf ~= nil
+      and vim.api.nvim_get_current_buf() == state.prompt_buf
+      and vim.api.nvim_buf_get_name(0) == PROMPT_BUF_NAME
+  end
+
+  function source:get_trigger_characters()
+    return { "@", "/", ".", "_", "-", "#" }
+  end
+
+  function source:get_keyword_pattern()
+    return [[@\S*]]
+  end
+
+  function source:complete(params, callback)
+    local cursor = params and params.context and params.context.cursor or nil
+    local row0, col0
+    if cursor and type(cursor.row) == "number" and type(cursor.col) == "number" then
+      row0 = cursor.row - 1
+      col0 = cursor.col - 1
+    else
+      local win_cursor = vim.api.nvim_win_get_cursor(0)
+      row0 = win_cursor[1] - 1
+      col0 = win_cursor[2]
+    end
+    local line = params and params.context and params.context.cursor_before_line
+      or vim.api.nvim_get_current_line():sub(1, col0)
+    local items = M._build_completion_items(line, row0, state.files_cache)
+    callback({ items = items, isIncomplete = false })
+  end
+
+  return source
+end
+
+local function configure_prompt_cmp(buf)
+  local ok, cmp = pcall(require, "cmp")
+  if not ok or type(cmp) ~= "table" then
+    return
+  end
+  if not state.cmp_registered then
+    cmp.register_source("opencode_files", M._create_cmp_source())
+    state.cmp_registered = true
+  end
+  local function apply_buf_cmp()
+    if vim.api.nvim_get_current_buf() == buf then
+      cmp.setup.buffer({
+        sources = {
+          { name = "opencode_files" },
+          { name = "nvim_lsp" },
+          { name = "luasnip" },
+          { name = "buffer" },
+          { name = "path" },
+        },
+      })
+    end
+  end
+  local group = vim.api.nvim_create_augroup("opencode_prompt_cmp", { clear = true })
+  vim.api.nvim_create_autocmd("BufEnter", {
+    group = group,
+    buffer = buf,
+    callback = function()
+      M.refresh_files_cache()
+      apply_buf_cmp()
+    end,
+  })
+  apply_buf_cmp()
+end
 
 function M.get_state()
   return {
@@ -213,6 +395,8 @@ function M.open_prompt()
   local win = vim.api.nvim_get_current_win()
   vim.api.nvim_win_set_buf(win, state.prompt_buf)
   state.prompt_win = win
+  configure_prompt_cmp(state.prompt_buf)
+  M.refresh_files_cache()
 
   M._rpc_call("get", {}, function(out)
     if out and type(out.seq) == "number" then

@@ -175,4 +175,118 @@ assert(web_argv ~= nil, "open_web should invoke vim.system")
 assert(vim.endswith(web_argv[1], "/.config/opencode/bin/oc-web"), "open_web should run bin/oc-web")
 assert(web_out and web_out:find("http://127.0.0.1:49374/auth/connect/test-token", 1, true), "open_web callback output")
 
+-- 8. _parse_at_mention extracts standalone @ tokens and splits #start-end ranges, ignoring emails
+assert_eq(
+  bridge._parse_at_mention("See @lua/plugins/open#10-25"),
+  { start_col = 4, raw_query = "lua/plugins/open#10-25", base_query = "lua/plugins/open", range_suffix = "#10-25" },
+  "standalone @ mention with line range"
+)
+assert_eq(
+  bridge._parse_at_mention("@init.lua"),
+  { start_col = 0, raw_query = "init.lua", base_query = "init.lua", range_suffix = "" },
+  "start-of-line @ mention without range"
+)
+assert_eq(
+  bridge._parse_at_mention("email user@anduril.com"),
+  nil,
+  "mid-word @ in email must return nil"
+)
+assert_eq(
+  bridge._parse_at_mention("no mention here"),
+  nil,
+  "plain text without @ must return nil"
+)
+
+-- 9. _build_completion_items preserves #start-end range in label, filterText, and textEdit
+local items = bridge._build_completion_items(
+  "Check @lua/plug#10-25",
+  2,
+  { "lua/plugins/opencode.lua", "README.md" }
+)
+assert_eq(#items, 1, "only matching path returned")
+assert_eq(items[1].label, "@lua/plugins/opencode.lua#10-25", "label includes range")
+assert_eq(items[1].filterText, "@lua/plugins/opencode.lua#10-25", "filterText includes range")
+assert_eq(
+  items[1].textEdit,
+  {
+    newText = "@lua/plugins/opencode.lua#10-25 ",
+    range = {
+      start = { line = 2, character = 6 },
+      ["end"] = { line = 2, character = 21 },
+    },
+  },
+  "textEdit replaces exact @ token range"
+)
+
+-- 10. refresh_files_cache uses rg --files respecting .gitignore and populates files_cache
+local rg_argv = nil
+local orig_sys_rg = vim.system
+vim.system = function(argv, opts, cb)
+  rg_argv = argv
+  if cb then
+    cb({
+      code = 0,
+      stdout = "./lua/plugins/opencode.lua\nREADME.md\n",
+      stderr = "",
+    })
+  end
+  return { kill = function() end }
+end
+local cached_files = nil
+bridge.refresh_files_cache(function(files)
+  cached_files = files
+end)
+vim.wait(200, function()
+  return cached_files ~= nil
+end)
+vim.system = orig_sys_rg
+assert(rg_argv ~= nil, "refresh_files_cache should invoke vim.system")
+assert_eq(cached_files, { "README.md", "lua/plugins/opencode.lua" }, "normalized and sorted cached files")
+
+-- 11. cmp source is_available() is true only in opencode://prompt and false in markdown/python buffers
+local src = bridge._create_cmp_source()
+vim.api.nvim_set_current_buf(prompt_buf)
+assert_eq(src:is_available(), true, "available in opencode://prompt")
+
+local md_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_name(md_buf, "notes.md")
+vim.bo[md_buf].filetype = "markdown"
+vim.api.nvim_set_current_buf(md_buf)
+assert_eq(src:is_available(), false, "unavailable in normal markdown buffer")
+
+local py_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_name(py_buf, "main.py")
+vim.bo[py_buf].filetype = "python"
+vim.api.nvim_set_current_buf(py_buf)
+assert_eq(src:is_available(), false, "unavailable in python buffer")
+
+-- 12. open_prompt registers opencode_files with cmp and configures buffer-local sources
+local registered_sources = {}
+local buffer_configs = {}
+package.loaded["cmp"] = {
+  register_source = function(name, s)
+    registered_sources[name] = s
+  end,
+  setup = {
+    buffer = function(cfg)
+      table.insert(buffer_configs, { buf = vim.api.nvim_get_current_buf(), cfg = cfg })
+    end,
+  },
+}
+bridge.open_prompt()
+assert(registered_sources["opencode_files"] ~= nil, "opencode_files source should be registered")
+assert(#buffer_configs >= 1, "cmp.setup.buffer should be called for prompt_buf")
+assert_eq(buffer_configs[#buffer_configs].buf, prompt_buf, "cmp.setup.buffer called on prompt_buf")
+assert_eq(buffer_configs[#buffer_configs].cfg.sources[1].name, "opencode_files", "first buffer source is opencode_files")
+
+local completed_payload = nil
+registered_sources["opencode_files"]:complete(
+  { context = { cursor = { row = 1, col = 6 }, cursor_before_line = "@read" } },
+  function(res)
+    completed_payload = res
+  end
+)
+assert(completed_payload ~= nil and #completed_payload.items == 1, "complete() returns matching item from cache")
+assert_eq(completed_payload.items[1].label, "@README.md", "complete() matches README.md")
+
 print("ALL TESTS PASSED")
