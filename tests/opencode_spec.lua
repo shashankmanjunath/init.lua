@@ -289,4 +289,21 @@ registered_sources["opencode_files"]:complete(
 assert(completed_payload ~= nil and #completed_payload.items == 1, "complete() returns matching item from cache")
 assert_eq(completed_payload.items[1].label, "@README.md", "complete() matches README.md")
 
+-- 13. submit_prompt clears buffer and resets last_seq even when server seq reset to a lower number after eviction
+vim.api.nvim_set_current_buf(prompt_buf)
+vim.bo[prompt_buf].modified = false
+bridge.apply_remote_state("", 36)
+assert_eq(bridge.get_state().last_seq, 36, "last_seq set to 36 before server eviction")
+
+vim.api.nvim_buf_set_lines(prompt_buf, 0, -1, false, { "Prompt after server location eviction" })
+vim.bo[prompt_buf].modified = true
+next_submit_response = { text = "", seq = 1, timedOut = false }
+bridge.submit_prompt()
+assert_eq(
+  vim.api.nvim_buf_get_lines(prompt_buf, 0, -1, false),
+  { "" },
+  "buffer must clear after submit even when server seq (1) < previous last_seq (36)"
+)
+assert_eq(bridge.get_state().last_seq, 1, "last_seq must resync to 1 after server seq reset")
+
 print("ALL TESTS PASSED")

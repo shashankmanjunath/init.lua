@@ -291,8 +291,8 @@ local function is_buffer_empty(buf)
   return false
 end
 
-function M.apply_remote_state(text, seq)
-  if type(seq) == "number" and seq < state.last_seq then
+function M.apply_remote_state(text, seq, allow_seq_reset)
+  if not allow_seq_reset and type(seq) == "number" and seq < state.last_seq then
     return false
   end
   if not (state.prompt_buf and vim.api.nvim_buf_is_valid(state.prompt_buf)) then
@@ -302,6 +302,9 @@ function M.apply_remote_state(text, seq)
     return false
   end
   if vim.bo[state.prompt_buf].modified and not is_buffer_empty(state.prompt_buf) then
+    if allow_seq_reset and type(seq) == "number" then
+      state.last_seq = seq
+    end
     return false
   end
   local lines = vim.split(text or "", "\n", { plain = true })
@@ -332,7 +335,7 @@ function M.submit_prompt(callback)
     if state.prompt_buf and vim.api.nvim_buf_is_valid(state.prompt_buf) then
       vim.bo[state.prompt_buf].modified = false
     end
-    M.apply_remote_state(out.text or "", out.seq or state.last_seq)
+    M.apply_remote_state(out.text or "", out.seq or state.last_seq, true)
     if callback then
       callback(out)
     end
@@ -356,6 +359,8 @@ function M.start_wait_loop()
       if out and type(out.seq) == "number" then
         if out.seq > state.last_seq then
           M.apply_remote_state(out.text or "", out.seq)
+        elseif out.seq < state.last_seq then
+          M.apply_remote_state(out.text or "", out.seq, true)
         end
         step()
       else
@@ -400,7 +405,7 @@ function M.open_prompt()
 
   M._rpc_call("get", {}, function(out)
     if out and type(out.seq) == "number" then
-      M.apply_remote_state(out.text or "", out.seq)
+      M.apply_remote_state(out.text or "", out.seq, true)
     end
   end)
   M.start_wait_loop()
